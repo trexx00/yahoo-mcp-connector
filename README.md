@@ -155,6 +155,7 @@ You do these steps yourself. Nothing here is a secret to paste into chat. The po
    - **Application type:** *Single-page application (SPA)*. This makes a public app client with no secret, which is what Claude needs with PKCE.
    - **Name your application:** `claude-yahoo-mail`
    - **Options for sign-in identifiers:** *Username*
+   - **Required attributes for sign-up:** *email*. Cognito asks for this when Username is the only sign-in option, so you have a way to reset a forgotten password.
    - **Self-registration:** leave **unchecked**. This keeps strangers from creating accounts.
    - **Return URL:** `https://claude.ai/api/mcp/auth_callback`
 3. Click **Create user directory**.
@@ -172,7 +173,7 @@ You do these steps yourself. Nothing here is a secret to paste into chat. The po
 
 **5. Note the login domain.** Go to **Branding → Domain**. If there's no domain yet, create a **Cognito domain** with a prefix like `yahoo-mcp-<something-unique>`. Copy the full domain, e.g. `https://yahoo-mcp-tj.auth.us-east-2.amazoncognito.com`.
 
-**6. Create your user.** Go to **User management → Users → Create user**. Pick a username and set a strong temporary password. You'll change it, and set up your authenticator app, the first time you log in.
+**6. Create your user.** Go to **User management → Users → Create user**. Pick a username, enter your email address and tick **Mark email address as verified**, then set a strong temporary password. You'll change it, and set up your authenticator app, the first time you log in.
 
 **7. Put the identifiers in `.env`** on your computer: `COGNITO_USER_POOL_ID` (Overview page), `COGNITO_CLIENT_ID` (App client page) and `COGNITO_DOMAIN` (step 5). See `.env.example`.
 
