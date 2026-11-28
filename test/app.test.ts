@@ -13,6 +13,10 @@ import { MemoryPendingStore } from "../src/pending.js";
 const GOOD = "good-token";
 let server: Server;
 let base: string;
+// A stand-in for Cognito's token endpoint that records what it was sent.
+let fakeCognito: Server;
+let cognitoBase: string;
+let lastTokenBody = "";
 
 const config: YahooConfig = {
   email: "me@yahoo.com", appPassword: "x", imapHost: "invalid.example", imapPort: 993,
@@ -20,12 +24,27 @@ const config: YahooConfig = {
 };
 
 before(async () => {
+  const { createServer } = await import("node:http");
+  fakeCognito = createServer((req, res) => {
+    let data = "";
+    req.on("data", (c) => (data += c));
+    req.on("end", () => {
+      lastTokenBody = data;
+      const ok = new URLSearchParams(data).get("code") === "good-code";
+      res.writeHead(ok ? 200 : 400, { "content-type": "application/json" });
+      res.end(JSON.stringify(ok ? { access_token: "a", token_type: "Bearer", expires_in: 3600 } : { error: "invalid_grant" }));
+    });
+  });
+  fakeCognito.listen(0, "127.0.0.1");
+  await new Promise((r) => fakeCognito.once("listening", r));
+  cognitoBase = `http://127.0.0.1:${(fakeCognito.address() as AddressInfo).port}`;
+
   const auth: AuthConfig = {
     publicUrl: new URL("http://localhost:3000"),
     region: "us-east-2",
     userPoolId: "us-east-2_Test",
     clientId: "client123",
-    cognitoDomain: new URL("https://example.auth.us-east-2.amazoncognito.com"),
+    cognitoDomain: new URL(cognitoBase),
   };
   const app = createApp({
     config, auth, store: new MemoryPendingStore(),
@@ -40,7 +59,10 @@ before(async () => {
   await new Promise((r) => server.once("listening", r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
-after(() => server.close());
+after(() => {
+  server.close();
+  fakeCognito.close();
+});
 
 const rpc = (body: unknown, token?: string) =>
   fetch(`${base}/mcp`, {
@@ -71,11 +93,11 @@ test("protected resource metadata names this server and its login server", async
   assert.deepEqual(meta.authorization_servers, ["http://localhost:3000"]);
 });
 
-test("authorization server metadata points at Cognito and advertises PKCE", async () => {
+test("authorization server metadata points at the sign-in relay and advertises PKCE", async () => {
   const meta = await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json();
   assert.equal(meta.issuer, "http://localhost:3000");
-  assert.equal(meta.authorization_endpoint, "https://example.auth.us-east-2.amazoncognito.com/oauth2/authorize");
-  assert.equal(meta.token_endpoint, "https://example.auth.us-east-2.amazoncognito.com/oauth2/token");
+  assert.equal(meta.authorization_endpoint, "http://localhost:3000/oauth/authorize");
+  assert.equal(meta.token_endpoint, "http://localhost:3000/oauth/token");
   assert.deepEqual(meta.code_challenge_methods_supported, ["S256"]);
 });
 
@@ -101,4 +123,38 @@ test("requests for another host name are refused", async () => {
     }).on("error", reject).end();
   });
   assert.equal(status, 403);
+});
+
+test("the login relay forwards to Cognito without the resource parameter", async () => {
+  const q = new URLSearchParams({
+    response_type: "code", client_id: "client123", redirect_uri: "http://localhost:6274/oauth/callback",
+    code_challenge: "abc", code_challenge_method: "S256", state: "xyz", scope: "openid",
+    resource: "http://localhost:3000/mcp",
+  });
+  const res = await fetch(`${base}/oauth/authorize?${q}`, { redirect: "manual" });
+  assert.equal(res.status, 302);
+  const to = new URL(res.headers.get("location") ?? "");
+  assert.equal(to.origin + to.pathname, `${cognitoBase}/oauth2/authorize`);
+  assert.equal(to.searchParams.get("code_challenge"), "abc");
+  assert.equal(to.searchParams.get("state"), "xyz");
+  assert.equal(to.searchParams.has("resource"), false);
+});
+
+test("the token relay strips resource and passes Cognito's answer through", async () => {
+  const post = (code: string) =>
+    fetch(`${base}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: "v", client_id: "client123", redirect_uri: "http://localhost:6274/oauth/callback", resource: "http://localhost:3000/mcp" }),
+    });
+  const ok = await post("good-code");
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).access_token, "a");
+  const sent = new URLSearchParams(lastTokenBody);
+  assert.equal(sent.has("resource"), false);
+  assert.equal(sent.get("code_verifier"), "v");
+
+  const bad = await post("bad-code");
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).error, "invalid_grant");
 });

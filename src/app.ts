@@ -3,6 +3,7 @@
 // Routes:
 //   /.well-known/oauth-protected-resource/mcp  tells Claude which login server to use
 //   /.well-known/oauth-authorization-server    describes that login server (Cognito)
+//   GET /oauth/authorize, POST /oauth/token    relay to Cognito's login (see signin-relay.ts)
 //   POST /mcp                                  the MCP endpoint, which needs a valid token
 //
 // Each request gets its own fresh MCP server ("stateless" mode). That matches
@@ -20,6 +21,7 @@ import { authorizationServerMetadata, type AuthConfig } from "./auth.js";
 import type { YahooConfig } from "./config.js";
 import type { PendingStore } from "./pending.js";
 import { buildServer } from "./server.js";
+import { signInRelay } from "./signin-relay.js";
 
 export interface AppOptions {
   config: YahooConfig;
@@ -47,6 +49,8 @@ export function createApp({ config, auth, store, verifier }: AppOptions): Expres
     if (req.method === "OPTIONS") return void res.sendStatus(204);
     next();
   });
+
+  app.use(signInRelay(auth));
 
   app.use(
     mcpAuthMetadataRouter({

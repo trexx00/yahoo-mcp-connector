@@ -65,17 +65,20 @@ export function cognitoVerifier(auth: AuthConfig): OAuthTokenVerifier {
 }
 
 /**
- * The "where to sign in" document Claude reads (RFC 8414). It points at
- * Cognito's real login and token pages. We publish it ourselves because
- * Claude requires it to state PKCE support (S256), which Cognito's own
- * published settings may not include.
+ * The "where to sign in" document Claude reads (RFC 8414). We publish it
+ * ourselves because Claude requires it to state PKCE support (S256), which
+ * Cognito's own published settings may not include.
+ *
+ * The login and token addresses point at this server's small relay
+ * (signin-relay.ts), which passes each request on to Cognito.
  */
 export function authorizationServerMetadata(auth: AuthConfig) {
   const cognito = (path: string) => new URL(path, auth.cognitoDomain).href;
+  const ours = (path: string) => new URL(path, auth.publicUrl).href;
   return {
     issuer: auth.publicUrl.href.replace(/\/$/, ""),
-    authorization_endpoint: cognito("/oauth2/authorize"),
-    token_endpoint: cognito("/oauth2/token"),
+    authorization_endpoint: ours("/oauth/authorize"),
+    token_endpoint: ours("/oauth/token"),
     revocation_endpoint: cognito("/oauth2/revoke"),
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],

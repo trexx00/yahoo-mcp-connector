@@ -65,6 +65,7 @@ src/
   index.ts     Local entry point over stdio (no sign-in; only your computer can reach it)
   auth.ts      Cognito sign-in: checks tokens and describes the login server to Claude
   app.ts       HTTPS entry point: /mcp plus the sign-in discovery documents
+  signin-relay.ts  Passes login and token requests on to Cognito, minus the `resource` parameter Cognito rejects
   http.ts      Runs app.ts on localhost for testing
 test/          Unit tests (run with `npm test`)
 ```
@@ -137,9 +138,10 @@ Press `Ctrl+C` in the terminal to stop.
 
 ```
 Claude ──(1) POST /mcp, no token──────────────▶ this server ──▶ 401 + "sign-in info is here"
-Claude ──(2) reads /.well-known/... ───────────▶ this server ──▶ "log in at Cognito, PKCE required"
-Claude ──(3) opens Cognito login page ─────────▶ Cognito  (you: username, password, MFA code)
-Cognito ─(4) access token ─────────────────────▶ Claude
+Claude ──(2) reads /.well-known/... ───────────▶ this server ──▶ "log in via /oauth/authorize, PKCE required"
+Claude ──(3) /oauth/authorize ─────────────────▶ this server ──▶ redirects to the Cognito login page
+            (you: username, password, MFA code)
+Claude ──(4) /oauth/token ─────────────────────▶ this server ──▶ Cognito ──▶ access token back to Claude
 Claude ──(5) POST /mcp + token ────────────────▶ this server checks the token, then runs the tool
 ```
 
@@ -186,7 +188,7 @@ You do these steps yourself. Nothing here is a secret to paste into chat. The po
 5. Back in the Inspector, **List Tools** should show all ten tools. Try `list_folders`.
 6. Check that the lock works: run `curl -i -X POST http://localhost:3000/mcp`. It must answer **401** with a `WWW-Authenticate` header.
 
-If the Cognito page shows an error such as `redirect_mismatch` or `invalid_request`, copy only the error text (not any codes in the address bar) and send it to Claude.
+If the Cognito page shows an error such as `redirect_mismatch` or `invalid_request`, copy only the error text (not any codes in the address bar) and send it to Claude. If the Inspector shows `invalid_grant`, look in the `npm run dev:http` terminal: a line starting `Cognito refused the token request` gives the reason, and never includes codes or tokens.
 
 ## Troubleshooting
 
