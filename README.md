@@ -181,8 +181,8 @@ You do these steps yourself. Nothing here is a secret to paste into chat. The po
 
 1. `npm install`, then `npm run dev:http`. It should print `listening at http://localhost:3000/mcp`.
 2. In a second terminal, run `npm run inspect:http`.
-3. In the Inspector, set **Transport** to *Streamable HTTP* and the **URL** to `http://localhost:3000/mcp`.
-4. Open **Authentication**, set **Client ID** to your `COGNITO_CLIENT_ID` and **Scope** to `openid`, then click **Connect**. The Inspector should send you to the Cognito login page. Log in, change your password, and set up MFA.
+3. In the Inspector (version 2.x), add or **Edit** a server entry: transport *Streamable HTTP*, URL `http://localhost:3000/mcp`. Save it.
+4. On that server's card, click **Settings**. In the **Server Settings** window, open **OAuth Settings** and set **Client ID** to your `COGNITO_CLIENT_ID`, leave **Client Secret** empty, and set **Scopes** to `openid`. The same panel shows a **Redirect URI**. It must exactly match one of the callback URLs you added in Cognito (normally `http://localhost:6274/oauth/callback`; opening the Inspector at `127.0.0.1` instead of `localhost` changes it). Close the window, then click **Connect**. You should land on the Cognito login page. Log in, change your password and set up MFA.
 5. Back in the Inspector, **List Tools** should show all ten tools. Try `list_folders`.
 6. Check that the lock works: run `curl -i -X POST http://localhost:3000/mcp`. It must answer **401** with a `WWW-Authenticate` header.
 
