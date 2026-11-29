@@ -32,11 +32,13 @@ export interface AppOptions {
 
 export function createApp({ config, auth, store, verifier }: AppOptions): Express {
   const mcpUrl = new URL("/mcp", auth.publicUrl);
+  const hostname = auth.publicUrl.hostname;
+  const localHosts = ["localhost", "127.0.0.1", "[::1]"];
 
   // Only answer requests addressed to our own host name (blocks "DNS rebinding" tricks).
   const app = createMcpExpressApp({
-    host: auth.publicUrl.hostname,
-    allowedHosts: [auth.publicUrl.hostname, "localhost", "127.0.0.1"],
+    host: hostname,
+    allowedHosts: localHosts.includes(hostname) ? [hostname, "localhost", "127.0.0.1"] : [hostname],
   });
 
   // Browser-based tools (like the MCP Inspector) need these headers to read our replies.

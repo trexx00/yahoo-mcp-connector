@@ -125,6 +125,46 @@ test("requests for another host name are refused", async () => {
   assert.equal(status, 403);
 });
 
+for (const [publicUrl, allowed, refused] of [
+  ["https://mail.example", ["mail.example", "mail.example:443"], ["localhost", "127.0.0.1", "[::1]", "evil.example"]],
+  ["http://localhost:3000", ["localhost", "127.0.0.1"], ["evil.example"]],
+  ["http://127.0.0.1:3000", ["localhost", "127.0.0.1"], ["evil.example"]],
+  ["https://[::1]:3000", ["[::1]", "localhost", "127.0.0.1"], ["evil.example"]],
+] as const) {
+  test(`host validation for ${publicUrl}`, async () => {
+    const app = createApp({
+      config,
+      auth: {
+        publicUrl: new URL(publicUrl), region: "us-east-2", userPoolId: "us-east-2_Test",
+        clientId: "client123", cognitoDomain: new URL(cognitoBase),
+      },
+      store: new MemoryPendingStore(),
+      verifier: { async verifyAccessToken() { throw new InvalidTokenError("bad"); } },
+    });
+    const instance = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => instance.once("listening", resolve));
+    try {
+      const { request } = await import("node:http");
+      for (const [hosts, expected] of [[allowed, 200], [refused, 403]] as const) {
+        for (const host of hosts) {
+          const status = await new Promise<number>((resolve, reject) => {
+            request({
+              host: "127.0.0.1", port: (instance.address() as AddressInfo).port,
+              path: "/.well-known/oauth-authorization-server", headers: { host },
+            }, (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            }).on("error", reject).end();
+          });
+          assert.equal(status, expected, `Host: ${host}`);
+        }
+      }
+    } finally {
+      await new Promise<void>((resolve, reject) => instance.close((err) => err ? reject(err) : resolve()));
+    }
+  });
+}
+
 test("the login relay forwards to Cognito without the resource parameter", async () => {
   const q = new URLSearchParams({
     response_type: "code", client_id: "client123", redirect_uri: "http://localhost:6274/oauth/callback",
