@@ -232,14 +232,29 @@ When you're done deploying, you can deactivate the access key and turn it on aga
 
 ### 3. Store the Yahoo app password in Parameter Store
 
-This reads the password without echoing it or saving it in your shell history (macOS/Linux):
+This reads the password without showing it on screen or saving it in your shell history (macOS/Linux). Run the three lines **one at a time**:
 
 ```bash
-read -rs YP && aws ssm put-parameter --region us-east-2 \
-  --name /yahoo-mcp/yahoo-app-password --type SecureString --value "$YP" && unset YP
+printf "Yahoo app password: "; read -rs YP; echo
 ```
+It prints `Yahoo app password:` and then waits **silently**, with nothing appearing as you type or paste. That's expected. Paste the app password and press Enter.
 
-Paste the app password and press Enter. The command prints a `Version` number when it works.
+```bash
+aws ssm put-parameter --region us-east-2 --name /yahoo-mcp/yahoo-app-password --type SecureString --value "$YP"
+```
+On success it prints something like `{"Version": 1, "Tier": "Standard"}`. To replace an existing value later, add `--overwrite`.
+
+```bash
+unset YP
+```
+This clears the password from your terminal's memory.
+
+**Check it was stored, without showing it:**
+```bash
+aws ssm describe-parameters --region us-east-2 --parameter-filters "Key=Name,Values=/yahoo-mcp/yahoo-app-password" --query "Parameters[].[Name,Type,Version,LastModifiedDate]" --output table
+aws ssm get-parameter --region us-east-2 --name /yahoo-mcp/yahoo-app-password --with-decryption --query "length(Parameter.Value)"
+```
+The first should show the name, `SecureString` and a version. The second prints only the number of characters: `16`, or `19` if you included Yahoo's spaces. Either is fine.
 
 ### 4. First deploy
 
