@@ -10,9 +10,9 @@ It is an [MCP](https://modelcontextprotocol.io) server that talks to Yahoo over 
 | 1 | Yahoo app password | Done (kept by the account owner, never in this repo) |
 | 2 | Local, read-only server tested with MCP Inspector | Done |
 | 3 | Action tools: draft, send, move, flag, delete | Done |
-| **4** | **HTTPS transport and Cognito sign-in** | **This step** |
-| 5 | Deploy to AWS Lambda | Next |
-| 6 | Add as a custom connector in Claude | |
+| 4 | HTTPS transport and Cognito sign-in | Done |
+| **5** | **Deploy to AWS Lambda** | **This step** |
+| 6 | Add as a custom connector in Claude | Next |
 | 7 | Test on desktop and in Duet | |
 
 ## Tools
@@ -46,7 +46,7 @@ It is an [MCP](https://modelcontextprotocol.io) server that talks to Yahoo over 
 
 Limits for now: emails are plain text, attachments can't be added, and a draft with attachments must be sent from Yahoo Mail.
 
-The preview codes and send counter are kept in memory. That's right for the local server; Step 5 moves them to a DynamoDB table so they survive on AWS Lambda.
+Locally, preview codes and the send counter are kept in memory. On AWS Lambda they live in a small DynamoDB table (`dynamo-store.ts`) with the same single-use, expiry and daily-limit rules.
 
 ## How the code is organised
 
@@ -67,6 +67,9 @@ src/
   app.ts       HTTPS entry point: /mcp plus the sign-in discovery documents
   signin-relay.ts  Passes login and token requests on to Cognito, minus the `resource` parameter Cognito rejects
   http.ts      Runs app.ts on localhost for testing
+  lambda.ts    AWS Lambda entry point: reads the app password from SSM, then runs app.ts
+  dynamo-store.ts  Preview codes and send counter in DynamoDB (used on Lambda)
+template.yaml  AWS SAM template: every AWS resource this project creates
 test/          Unit tests (run with `npm test`)
 ```
 
@@ -83,9 +86,11 @@ Both entry points build the same server from `server.ts`, so the tools behave id
 | `nodemailer` | Builds emails and sends them through Yahoo's SMTP server |
 | `express` | Web server framework for the HTTPS endpoint |
 | `aws-jwt-verify` | AWS's official library for checking Cognito tokens |
+| `@codegenie/serverless-express` | Runs the Express app inside AWS Lambda |
+| `@aws-sdk/client-dynamodb`, `@aws-sdk/lib-dynamodb`, `@aws-sdk/client-ssm` | Official AWS libraries for DynamoDB and Parameter Store |
 | `zod` | Validates the inputs Claude sends to each tool |
 | `dotenv` | Loads your `.env` file when running locally |
-| `typescript`, `tsx`, `@types/*` | Dev only: compile and run TypeScript |
+| `typescript`, `tsx`, `esbuild`, `@types/*` | Dev only: compile, run and bundle TypeScript |
 
 `npm install` puts these in `node_modules/`, which is ignored by Git.
 
@@ -97,7 +102,7 @@ Both entry points build the same server from `server.ts`, so the tools behave id
 ```bash
 git clone https://github.com/trexx00/yahoo-mcp-connector.git
 cd yahoo-mcp-connector
-git checkout step-4-http-oauth   # until this step is merged
+git checkout step-5-lambda   # until this step is merged
 npm install
 ```
 
@@ -189,6 +194,102 @@ You do these steps yourself. Nothing here is a secret to paste into chat. The po
 6. Check that the lock works: run `curl -i -X POST http://localhost:3000/mcp`. It must answer **401** with a `WWW-Authenticate` header.
 
 If the Cognito page shows an error such as `redirect_mismatch` or `invalid_request`, copy only the error text (not any codes in the address bar) and send it to Claude. If the Inspector shows `invalid_grant`, look in the `npm run dev:http` terminal: a line starting `Cognito refused the token request` gives the reason, and never includes codes or tokens.
+
+## Deploy to AWS Lambda (Step 5)
+
+### What gets created
+
+Everything is in [`template.yaml`](template.yaml). Read it before deploying; it is the complete list.
+
+| Resource | What it's for |
+|---|---|
+| Lambda function `McpFunction` (Node.js 22, arm64, 512 MB, 30 s timeout) | Runs the server. At most 5 copies at once (`ReservedConcurrency`) |
+| Function URL (HTTPS, auth type NONE) | The connector's public address. "NONE" means AWS doesn't check who's calling; **the app does**, by requiring a Cognito token on `/mcp` |
+| DynamoDB table `PendingTable` | Preview codes and daily send counts. Items delete themselves after they expire |
+| IAM role (made by SAM) | Lets the function use only that table, read only the one SSM parameter, and write logs |
+| CloudWatch log group | Logs kept 14 days. Logs never contain mail content, codes or tokens |
+
+Your Yahoo app password is **not** in the template or the function's settings. It lives in SSM Parameter Store as an encrypted SecureString, which the function reads when it starts.
+
+### Expected cost
+
+For one person's use this should fit inside AWS's free allowances: Lambda (1 million requests a month), DynamoDB (25 units of fixed capacity, and the table uses 2), standard SSM parameters (free), the AWS-managed `aws/ssm` encryption key, and a few MB of CloudWatch logs. SAM also keeps the uploaded code in a small S3 bucket. Free-tier terms differ between AWS accounts, so check **Billing → Free Tier** in the console, and consider setting a $1 **AWS Budget** alert.
+
+### 1. Install the tools
+
+- **AWS CLI v2:** <https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html>. Check with `aws --version`.
+- **AWS SAM CLI:** <https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html>. Check with `sam --version`.
+
+### 2. Sign the CLI in to AWS (not as root)
+
+Don't use your root account's keys. The simplest safe option for a personal account:
+1. In the console, open **IAM → Users → Create user**, e.g. `sam-deployer`. Attach the policy **AdministratorAccess** (SAM has to create IAM roles, which needs broad rights), and turn on MFA for the user.
+2. Create an **access key** for it (use case: *Command Line Interface*).
+3. In your terminal, run `aws configure` and enter the key, the secret, region `us-east-2` and output `json`. These are stored in `~/.aws/` on your computer only.
+4. Check with `aws sts get-caller-identity`. It should show the `sam-deployer` user.
+
+When you're done deploying, you can deactivate the access key and turn it on again for the next update.
+
+### 3. Store the Yahoo app password in Parameter Store
+
+This reads the password without echoing it or saving it in your shell history (macOS/Linux):
+
+```bash
+read -rs YP && aws ssm put-parameter --region us-east-2 \
+  --name /yahoo-mcp/yahoo-app-password --type SecureString --value "$YP" && unset YP
+```
+
+Paste the app password and press Enter. The command prints a `Version` number when it works.
+
+### 4. First deploy
+
+```bash
+npm install
+sam build
+sam deploy --guided
+```
+
+Answers for `--guided`:
+- Stack name: `yahoo-mcp`. AWS Region: `us-east-2`.
+- `PublicUrl`: leave **empty** this first time.
+- `YahooEmail`, `CognitoUserPoolId`, `CognitoClientId`, `CognitoDomain`: the same values as in your `.env`.
+- Other parameters: press Enter for the defaults.
+- *Confirm changes before deploy*: **y**, so you see the list of changes and approve it.
+- *Allow SAM CLI IAM role creation*: **y**.
+- *McpFunction Function Url has no authentication. Is this okay?*: **y**. Sign-in is enforced by the app.
+- *Save arguments to configuration file*: **y**. This writes `samconfig.toml`, which Git ignores.
+
+At the end, SAM prints **Outputs**. Copy `FunctionUrl`, e.g. `https://abc123xyz.lambda-url.us-east-2.on.aws/`.
+
+### 5. Second deploy: tell the server its own address
+
+Run `sam deploy --guided` again. Accept the saved answers, and this time set **`PublicUrl`** to the FunctionUrl **without the trailing `/`**. Confirm and deploy.
+
+(Until this is done, the function deliberately answers every request with `503 server_not_configured`.)
+
+### 6. Check it
+
+```bash
+URL=https://abc123xyz.lambda-url.us-east-2.on.aws   # yours, no trailing /
+curl -i -X POST $URL/mcp                              # expect 401 + WWW-Authenticate
+curl -s $URL/.well-known/oauth-protected-resource/mcp # expect "resource": "$URL/mcp"
+```
+
+Then point the Inspector at `$URL/mcp`, clear its OAuth state, connect, sign in, and run `list_folders`.
+
+### Updating and removing
+
+- After code changes: run `sam build && sam deploy`.
+- **To remove everything** this template created, run `sam delete --stack-name yahoo-mcp`. The SSM parameter is separate: delete it with `aws ssm delete-parameter --name /yahoo-mcp/yahoo-app-password`.
+
+### Deploy troubleshooting
+
+| Problem | Likely cause |
+|---|---|
+| Deploy fails mentioning `ReservedConcurrentExecutions` / `UnreservedConcurrentExecution` | New accounts can have a low concurrency quota. Redeploy with `ReservedConcurrency` set to `0` |
+| `curl` gets `503 server_not_configured` | `PublicUrl` not set yet (step 5), or the SSM parameter name doesn't match. Check the logs: `sam logs --stack-name yahoo-mcp --tail` |
+| `curl` gets `403 Forbidden` (an AWS page, not JSON) | The function URL's permissions are missing. Tell Claude |
+| `403` with `Invalid Host` | `PublicUrl` doesn't exactly match the function URL |
 
 ## Troubleshooting
 
