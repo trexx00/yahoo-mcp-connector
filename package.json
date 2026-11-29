@@ -11,7 +11,8 @@
     "test": "tsx --test test/*.test.ts",
     "dev:http": "tsx src/http.ts",
     "inspect:http": "npx @modelcontextprotocol/inspector",
-    "build:lambda": "esbuild src/lambda.ts --bundle --platform=node --target=node22 --format=esm --outfile=.aws-build/lambda.mjs \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\""
+    "build:lambda": "esbuild src/lambda.ts --bundle --platform=node --target=node22 --format=esm --outfile=.aws-build/lambda.mjs --sourcemap \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "deploy": "npm run build:lambda && sam deploy"
   },
   "repository": {
     "type": "git",

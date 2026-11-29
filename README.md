@@ -260,9 +260,11 @@ The first should show the name, `SecureString` and a version. The second prints 
 
 ```bash
 npm install
-sam build
+npm run build:lambda     # bundles the server into .aws-build/lambda.mjs
 sam deploy --guided
 ```
+
+There's no `sam build` step: `npm run build:lambda` already produces the single file Lambda runs, and `sam deploy` uploads it. If you ran `sam build` earlier, delete the `.aws-sam` folder first (`rm -rf .aws-sam`), because `sam deploy` would otherwise use that old build.
 
 Answers for `--guided`:
 - Stack name: `yahoo-mcp`. AWS Region: `us-east-2`.
@@ -294,7 +296,7 @@ Then point the Inspector at `$URL/mcp`, clear its OAuth state, connect, sign in,
 
 ### Updating and removing
 
-- After code changes: run `sam build && sam deploy`.
+- After code changes: run `npm run deploy`, which bundles and then runs `sam deploy` with your saved answers.
 - **To remove everything** this template created, run `sam delete --stack-name yahoo-mcp`. The SSM parameter is separate: delete it with `aws ssm delete-parameter --name /yahoo-mcp/yahoo-app-password`.
 
 ### Deploy troubleshooting

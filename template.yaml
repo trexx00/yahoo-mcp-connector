@@ -75,21 +75,10 @@ Resources:
 
   McpFunction:
     Type: AWS::Serverless::Function
-    Metadata:
-      BuildMethod: esbuild
-      BuildProperties:
-        EntryPoints:
-          - src/lambda.ts
-        Format: esm
-        OutExtension:
-          - .js=.mjs
-        Platform: node
-        Target: es2022
-        Sourcemap: true
-        Banner:
-          - js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
     Properties:
-      CodeUri: ./
+      # Built beforehand by `npm run build:lambda` (one bundled file), so
+      # `sam build` isn't needed; `sam deploy` uploads this folder as is.
+      CodeUri: .aws-build/
       Handler: lambda.handler
       Runtime: nodejs22.x
       Architectures: [arm64]
