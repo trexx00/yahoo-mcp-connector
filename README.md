@@ -223,8 +223,8 @@ For one person's use this should fit inside AWS's free allowances: Lambda (1 mil
 ### 2. Sign the CLI in to AWS (not as root)
 
 Don't use your root account's keys. The simplest safe option for a personal account:
-1. In the console, open **IAM → Users → Create user**, e.g. `sam-deployer`. Attach the policy **AdministratorAccess** (SAM has to create IAM roles, which needs broad rights), and turn on MFA for the user.
-2. Create an **access key** for it (use case: *Command Line Interface*).
+1. In the console, open **IAM → Users → Create user**, e.g. `sam-deployer`. Leave **Provide user access to the AWS Management Console** unticked: this user is for the command line only. On the permissions page choose **Attach policies directly** and tick **AdministratorAccess** (SAM has to create IAM roles, which needs broad rights). Create the user.
+2. The access key is a separate step **after** the user exists: open the user, go to the **Security credentials** tab, then **Access keys → Create access key**. Choose the use case *Command Line Interface (CLI)*, tick the confirmation, and create it. The secret access key is shown **only once**, so keep that page open (or download the .csv) for the next step, and don't paste it anywhere else.
 3. In your terminal, run `aws configure` and enter the key, the secret, region `us-east-2` and output `json`. These are stored in `~/.aws/` on your computer only.
 4. Check with `aws sts get-caller-identity`. It should show the `sam-deployer` user.
 
