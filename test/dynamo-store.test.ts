@@ -66,6 +66,14 @@ test("expired and malformed codes are refused", async () => {
 test("emails too large for DynamoDB are refused up front", async () => {
   const store = new DynamoPendingStore("t", fakeDb());
   await assert.rejects(store.put({ ...send, raw: Buffer.alloc(400 * 1024) }, 60_000), /too large/);
+  // 280 KB of email becomes about 373 KB as base64, so it is refused too.
+  await assert.rejects(store.put({ ...send, raw: Buffer.alloc(280 * 1024) }, 60_000), /too large/);
+  // A big preview counts as well.
+  await assert.rejects(
+    store.put({ ...send, preview: { body: "x".repeat(360 * 1024) } }, 60_000),
+    /too large/,
+  );
+  assert.ok(await store.put({ ...send, raw: Buffer.alloc(200 * 1024) }, 60_000));
 });
 
 test("the daily limit holds and failed sends give their slot back", async () => {
@@ -73,8 +81,25 @@ test("the daily limit holds and failed sends give their slot back", async () => 
   const results = await Promise.all(Array.from({ length: 4 }, () => store.reserveSend(2)));
   assert.equal(results.filter(Boolean).length, 2);
   assert.equal(await store.sentToday(), 2);
-  await store.releaseSend();
+  await store.releaseSend(results.find(Boolean)!);
   assert.equal(await store.sentToday(), 1);
-  assert.equal(await store.reserveSend(2), true);
-  assert.equal(await store.reserveSend(2), false);
+  assert.ok(await store.reserveSend(2));
+  assert.equal(await store.reserveSend(2), undefined);
+});
+
+test("a slot is given back to the day it was taken from", async () => {
+  const store = new DynamoPendingStore("t", fakeDb());
+  const day = await store.reserveSend(5);
+  assert.ok(day);
+  // Pretend the send failed after midnight: the slot goes back to "yesterday".
+  await store.releaseSend("2000-01-01");
+  assert.equal(await store.sentToday(), 1);
+  await store.releaseSend(day);
+  assert.equal(await store.sentToday(), 0);
+});
+
+test("a limit of 0 allows no sends", async () => {
+  const store = new DynamoPendingStore("t", fakeDb());
+  assert.equal(await store.reserveSend(0), undefined);
+  assert.equal(await store.sentToday(), 0);
 });

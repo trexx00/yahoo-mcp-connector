@@ -33,8 +33,14 @@ test("send slots are capped, even when claimed at the same moment", async () => 
 
 test("a failed send gives its slot back", async () => {
   const store = new MemoryPendingStore();
-  assert.equal(await store.reserveSend(1), true);
-  assert.equal(await store.reserveSend(1), false);
-  await store.releaseSend();
-  assert.equal(await store.reserveSend(1), true);
+  const slot = await store.reserveSend(1);
+  assert.ok(slot);
+  assert.equal(await store.reserveSend(1), undefined);
+  await store.releaseSend(slot);
+  assert.ok(await store.reserveSend(1));
+});
+
+test("a limit of 0 allows no sends", async () => {
+  const store = new MemoryPendingStore();
+  assert.equal(await store.reserveSend(0), undefined);
 });

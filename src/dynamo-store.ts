@@ -28,8 +28,10 @@ export interface DocClient {
   send(command: PutCommand | GetCommand | DeleteCommand | UpdateCommand): Promise<any>;
 }
 
-// DynamoDB items can be at most 400 KB; leave room for the other fields.
-const MAX_EMAIL_BYTES = 300 * 1024;
+// DynamoDB items can be at most 400 KB. The stored action (the email as
+// base64, which is a third bigger, plus the preview) must fit with room left
+// for the other fields.
+const MAX_ACTION_BYTES = 350 * 1024;
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -52,15 +54,16 @@ export class DynamoPendingStore implements PendingStore {
   }
 
   async put(action: PendingAction, ttlMs: number): Promise<string> {
-    if (action.kind === "send" && action.raw.length > MAX_EMAIL_BYTES) {
-      throw new Error("This email is too large to prepare (over 300 KB). Shorten it and try again.");
+    const stored = serialize(action);
+    if (Buffer.byteLength(stored, "utf8") > MAX_ACTION_BYTES) {
+      throw new Error("This email is too large to prepare (about 250 KB at most). Shorten it and try again.");
     }
     const code = randomBytes(6).toString("hex");
     const expiresAt = Date.now() + ttlMs;
     await this.db.send(
       new PutCommand({
         TableName: this.table,
-        Item: { pk: `code#${code}`, action: serialize(action), expiresAt, ttl: Math.ceil(expiresAt / 1000) + 60 },
+        Item: { pk: `code#${code}`, action: stored, expiresAt, ttl: Math.ceil(expiresAt / 1000) + 60 },
         ConditionExpression: "attribute_not_exists(pk)",
       }),
     );
@@ -78,35 +81,42 @@ export class DynamoPendingStore implements PendingStore {
   }
 
   async sentToday(): Promise<number> {
-    const res = await this.db.send(new GetCommand({ TableName: this.table, Key: { pk: `sends#${today()}` } }));
+    // A strongly consistent read, so a send that just finished is counted.
+    const res = await this.db.send(
+      new GetCommand({ TableName: this.table, Key: { pk: `sends#${today()}` }, ConsistentRead: true }),
+    );
     return Number(res.Item?.count ?? 0);
   }
 
-  async reserveSend(limit: number): Promise<boolean> {
+  async reserveSend(limit: number): Promise<string | undefined> {
+    // A limit of 0 means no sending at all. (Without this, the first send of
+    // the day would pass, because the counter doesn't exist yet.)
+    if (limit <= 0) return undefined;
+    const day = today();
     try {
       await this.db.send(
         new UpdateCommand({
           TableName: this.table,
-          Key: { pk: `sends#${today()}` },
+          Key: { pk: `sends#${day}` },
           UpdateExpression: "ADD #c :one SET #t = :ttl",
           ConditionExpression: "attribute_not_exists(#c) OR #c < :limit",
           ExpressionAttributeNames: { "#c": "count", "#t": "ttl" },
           ExpressionAttributeValues: { ":one": 1, ":limit": limit, ":ttl": Math.floor(Date.now() / 1000) + 3 * 86400 },
         }),
       );
-      return true;
+      return day;
     } catch (err) {
-      if ((err as { name?: string }).name === "ConditionalCheckFailedException") return false;
+      if ((err as { name?: string }).name === "ConditionalCheckFailedException") return undefined;
       throw err;
     }
   }
 
-  async releaseSend(): Promise<void> {
+  async releaseSend(day: string): Promise<void> {
     try {
       await this.db.send(
         new UpdateCommand({
           TableName: this.table,
-          Key: { pk: `sends#${today()}` },
+          Key: { pk: `sends#${day}` },
           UpdateExpression: "ADD #c :minus",
           ConditionExpression: "#c > :zero",
           ExpressionAttributeNames: { "#c": "count" },

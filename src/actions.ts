@@ -280,14 +280,15 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
         }
 
         if (action.kind === "send") {
-          if (!(await store.reserveSend(config.maxSendsPerDay))) {
+          const slot = await store.reserveSend(config.maxSendsPerDay);
+          if (!slot) {
             return asError(`Daily send limit reached (${config.maxSendsPerDay}).`);
           }
           let info;
           try {
             info = await sendRaw(config, action.raw, action.envelope);
           } catch (e) {
-            await store.releaseSend(); // nothing went out, so the slot is returned
+            await store.releaseSend(slot); // nothing went out, so the slot is returned
             throw e;
           }
 
