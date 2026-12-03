@@ -3,7 +3,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { simpleParser, type AddressObject } from "mailparser";
 import { z } from "zod";
-import type { YahooConfig } from "./config.js";
+import { forAccount, type ServerConfig } from "./config.js";
 import { bodyText } from "./body.js";
 import { inFolderReadOnly, withImap } from "./imap.js";
 
@@ -26,7 +26,36 @@ function addressText(a?: AddressObject | AddressObject[]): string | undefined {
   return (Array.isArray(a) ? a : [a]).map((x) => x.text).join(", ");
 }
 
-export function registerReadOnlyTools(server: McpServer, config: YahooConfig) {
+/**
+ * The `account` option every tool takes. Leaving it out means the default
+ * (first) account, so with one account nothing changes for Claude.
+ */
+export function accountOption(config: ServerConfig) {
+  const names = config.accounts.map((a) => a.name) as [string, ...string[]];
+  return z
+    .enum(names)
+    .optional()
+    .describe(`Which Yahoo account: ${names.join(", ")}. Leave out for the default, ${names[0]}.`);
+}
+
+export function registerReadOnlyTools(server: McpServer, all: ServerConfig) {
+  const account = accountOption(all);
+
+  // 0. list_accounts --------------------------------------------------------
+  server.registerTool(
+    "list_accounts",
+    {
+      title: "List Yahoo accounts",
+      description:
+        "List the Yahoo accounts this connector can use, with their addresses. " +
+        "Every other tool takes an optional `account`; without it, the default account is used.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () =>
+      asJson(all.accounts.map((a, i) => ({ account: a.name, email: a.email, default: i === 0 }))),
+  );
+
   // 1. list_folders ---------------------------------------------------------
   server.registerTool(
     "list_folders",
@@ -34,11 +63,12 @@ export function registerReadOnlyTools(server: McpServer, config: YahooConfig) {
       title: "List mail folders",
       description:
         "List the folders in the Yahoo mailbox (Inbox, Sent, Archive, custom folders) with message and unread counts.",
-      inputSchema: {},
+      inputSchema: { account },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async () => {
+    async (args) => {
       try {
+        const config = forAccount(all, args.account);
         const folders = await withImap(config, (client) =>
           client.list({ statusQuery: { messages: true, unseen: true } }),
         );
@@ -66,6 +96,7 @@ export function registerReadOnlyTools(server: McpServer, config: YahooConfig) {
         "Returns newest first: uid, date, from, subject and read/flag status. " +
         "Use read_message with the uid to see the full message.",
       inputSchema: {
+        account,
         folder: z.string().default("INBOX").describe("Folder path from list_folders"),
         from: z.string().optional().describe("Text in the sender's name or address"),
         to: z.string().optional().describe("Text in the recipient's name or address"),
@@ -81,6 +112,7 @@ export function registerReadOnlyTools(server: McpServer, config: YahooConfig) {
     },
     async (args) => {
       try {
+        const config = forAccount(all, args.account);
         const results = await withImap(config, (client) =>
           inFolderReadOnly(client, args.folder, async () => {
             const query: Record<string, unknown> = {};
@@ -116,7 +148,7 @@ export function registerReadOnlyTools(server: McpServer, config: YahooConfig) {
               }));
           }),
         );
-        return asJson({ folder: args.folder, count: results.length, messages: results });
+        return asJson({ account: config.account, folder: args.folder, count: results.length, messages: results });
       } catch (err) {
         return asError(err);
       }
@@ -133,6 +165,7 @@ export function registerReadOnlyTools(server: McpServer, config: YahooConfig) {
         "Reading does NOT mark the message as read. " +
         UNTRUSTED_NOTE,
       inputSchema: {
+        account,
         folder: z.string().default("INBOX"),
         uid: z.number().int().positive().describe("uid from search_mail"),
         maxChars: z
@@ -147,6 +180,7 @@ export function registerReadOnlyTools(server: McpServer, config: YahooConfig) {
     },
     async (args) => {
       try {
+        const config = forAccount(all, args.account);
         const message = await withImap(config, (client) =>
           inFolderReadOnly(client, args.folder, () =>
             client.fetchOne(String(args.uid), { uid: true, source: true, flags: true }, { uid: true }),
@@ -160,6 +194,7 @@ export function registerReadOnlyTools(server: McpServer, config: YahooConfig) {
         const body = bodyText(parsed);
         return asJson({
           note: UNTRUSTED_NOTE,
+          account: config.account,
           uid: message.uid,
           folder: args.folder,
           messageId: parsed.messageId ?? null,
