@@ -18,13 +18,13 @@ import {
 } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 import { authorizationServerMetadata, type AuthConfig } from "./auth.js";
-import type { YahooConfig } from "./config.js";
+import type { ServerConfig } from "./config.js";
 import type { PendingStore } from "./pending.js";
 import { buildServer } from "./server.js";
 import { signInRelay } from "./signin-relay.js";
 
 export interface AppOptions {
-  config: YahooConfig;
+  config: ServerConfig;
   auth: AuthConfig;
   store: PendingStore;
   verifier: OAuthTokenVerifier;

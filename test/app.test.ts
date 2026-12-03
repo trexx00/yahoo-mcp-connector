@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { createApp } from "../src/app.js";
 import type { AuthConfig } from "../src/auth.js";
-import type { YahooConfig } from "../src/config.js";
+import type { ServerConfig } from "../src/config.js";
 import { MemoryPendingStore } from "../src/pending.js";
 
 const GOOD = "good-token";
@@ -18,8 +18,12 @@ let fakeCognito: Server;
 let cognitoBase: string;
 let lastTokenBody = "";
 
-const config: YahooConfig = {
-  email: "me@yahoo.com", appPassword: "x", imapHost: "invalid.example", imapPort: 993,
+const config: ServerConfig = {
+  accounts: [
+    { name: "personal", email: "me@yahoo.com", appPassword: "x" },
+    { name: "work", email: "me.work@yahoo.com", appPassword: "y" },
+  ],
+  imapHost: "invalid.example", imapPort: 993,
   smtpHost: "invalid.example", smtpPort: 465, maxSendsPerDay: 20, saveSentCopy: true, confirmTtlMinutes: 10,
 };
 
@@ -101,15 +105,39 @@ test("authorization server metadata points at the sign-in relay and advertises P
   assert.deepEqual(meta.code_challenge_methods_supported, ["S256"]);
 });
 
-test("with a valid token, the MCP server answers and lists all ten tools", async () => {
+test("with a valid token, the MCP server answers and lists all eleven tools", async () => {
   const res = await rpc(init, GOOD);
   assert.equal(res.status, 200);
   assert.match(await res.text(), /"serverInfo"/);
   const list = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" }, GOOD);
   const text = await list.text();
-  for (const name of ["list_folders", "search_mail", "read_message", "create_draft", "send_email", "delete_message", "confirm_action", "move_message", "archive_message", "mark_message"]) {
+  for (const name of ["list_accounts", "list_folders", "search_mail", "read_message", "create_draft", "send_email", "delete_message", "confirm_action", "move_message", "archive_message", "mark_message"]) {
     assert.match(text, new RegExp(`"${name}"`));
   }
+  // Tools offer exactly the configured account names.
+  assert.match(text, /"enum":\s*\[\s*"personal",\s*"work"\s*\]/);
+});
+
+test("list_accounts names each account and the default, never a password", async () => {
+  await rpc(init, GOOD);
+  const res = await rpc(
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_accounts", arguments: {} } },
+    GOOD,
+  );
+  const text = await res.text();
+  assert.match(text, /personal/);
+  assert.match(text, /me\.work@yahoo\.com/);
+  assert.doesNotMatch(text, /appPassword/);
+});
+
+test("an unknown account is refused before any mail server is contacted", async () => {
+  await rpc(init, GOOD);
+  const res = await rpc(
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "list_folders", arguments: { account: "other" } } },
+    GOOD,
+  );
+  const text = await res.text();
+  assert.match(text, /"isError":\s*true/);
 });
 
 test("requests for another host name are refused", async () => {

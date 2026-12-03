@@ -1,10 +1,10 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  Yahoo Mail MCP connector for Claude and Duet. A Lambda function with a public
+  Yahoo Mail MCP connector for Claude and Duet (one or more Yahoo accounts). A Lambda function with a public
   HTTPS function URL (protected by Cognito sign-in in the app itself), a small
   DynamoDB table for preview codes and the daily send count, and read access
-  to one encrypted SSM parameter holding the Yahoo app password.
+  to the encrypted SSM parameters holding the Yahoo app passwords.
 
 Parameters:
   PublicUrl:
@@ -16,12 +16,22 @@ Parameters:
       first deploy, then redeploy with the FunctionUrl output.
   YahooEmail:
     Type: String
-    Description: Your Yahoo address.
+    Default: ""
+    Description: Your Yahoo address, when there is only one account. Ignored if YahooAccounts is set.
+  YahooAccounts:
+    Type: String
+    Default: ""
+    Description: >
+      Several Yahoo accounts as name=address pairs separated by commas, e.g.
+      personal=me@yahoo.com,work=me.work@yahoo.com . The first is the default.
   YahooAppPasswordParam:
     Type: String
     Default: /yahoo-mcp/yahoo-app-password
     AllowedPattern: "^/.*"
-    Description: Name of the SSM SecureString parameter that holds the Yahoo app password.
+    Description: >
+      Name of the SSM SecureString parameter that holds the default (first)
+      account's app password. Each other account's password goes in this
+      name plus -<account name>, e.g. /yahoo-mcp/yahoo-app-password-work .
   CognitoUserPoolId:
     Type: String
     Description: e.g. us-east-2_AbC123xyz
@@ -95,6 +105,7 @@ Resources:
           NODE_OPTIONS: --enable-source-maps
           PUBLIC_URL: !Ref PublicUrl
           YAHOO_EMAIL: !Ref YahooEmail
+          YAHOO_ACCOUNTS: !Ref YahooAccounts
           YAHOO_APP_PASSWORD_PARAM: !Ref YahooAppPasswordParam
           COGNITO_USER_POOL_ID: !Ref CognitoUserPoolId
           COGNITO_CLIENT_ID: !Ref CognitoClientId
@@ -106,12 +117,15 @@ Resources:
         # Read and write only this one table.
         - DynamoDBCrudPolicy:
             TableName: !Ref PendingTable
-        # Read only the one parameter that holds the app password, and decrypt
-        # it only through SSM.
+        # Read only the parameters that hold the app passwords (the default
+        # one, and <name>-<account> for the others), and decrypt them only
+        # through SSM.
         - Statement:
             - Effect: Allow
               Action: ssm:GetParameter
-              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${YahooAppPasswordParam}
+              Resource:
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${YahooAppPasswordParam}
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${YahooAppPasswordParam}-*
             - Effect: Allow
               Action: kms:Decrypt
               Resource: "*"

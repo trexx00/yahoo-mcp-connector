@@ -12,11 +12,12 @@ import { simpleParser, type ParsedMail } from "mailparser";
 import { z } from "zod";
 import { bodyText } from "./body.js";
 import { buildMime, extractAddresses, replyDetails, type Draft } from "./compose.js";
-import type { YahooConfig } from "./config.js";
+import { forAccount, type ServerConfig, type YahooConfig } from "./config.js";
 import { specialFolder } from "./folders.js";
 import { inFolder, inFolderReadOnly, withImap } from "./imap.js";
 import type { PendingStore } from "./pending.js";
 import { sendRaw } from "./smtp.js";
+import { accountOption } from "./tools.js";
 
 function asJson(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
@@ -83,8 +84,9 @@ async function composeDraft(client: ImapFlow, config: YahooConfig, args: Compose
   return draft;
 }
 
-function previewOf(d: Draft) {
+function previewOf(d: Draft, account: string) {
   return {
+    account,
     from: d.from,
     to: d.to,
     cc: d.cc?.length ? d.cc : undefined,
@@ -96,8 +98,9 @@ function previewOf(d: Draft) {
   };
 }
 
-export function registerActionTools(server: McpServer, config: YahooConfig, store: PendingStore) {
-  const ttlMs = config.confirmTtlMinutes * 60_000;
+export function registerActionTools(server: McpServer, all: ServerConfig, store: PendingStore) {
+  const ttlMs = all.confirmTtlMinutes * 60_000;
+  const account = accountOption(all);
 
   // create_draft --------------------------------------------------------------
   server.registerTool(
@@ -107,17 +110,18 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
       description:
         "Save a new email or a reply in the Yahoo Drafts folder. Nothing is sent. " +
         "The user can review and send it from Yahoo Mail, or you can send it later with send_email and draftUid.",
-      inputSchema: composeShape,
+      inputSchema: { account, ...composeShape },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     async (args) => {
       try {
+        const config = forAccount(all, args.account);
         const result = await withImap(config, async (client) => {
           const draft = await composeDraft(client, config, args);
           const raw = await buildMime(draft, { keepBcc: true });
           const drafts = await specialFolder(client, "\\Drafts");
           const appended = await client.append(drafts, raw, ["\\Draft", "\\Seen"]);
-          return { folder: drafts, uid: appended ? appended.uid ?? null : null, preview: previewOf(draft) };
+          return { folder: drafts, uid: appended ? appended.uid ?? null : null, preview: previewOf(draft, config.account) };
         });
         return asJson({ saved: true, ...result });
       } catch (err) {
@@ -135,8 +139,9 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
         "Step 1 of 2. Prepares a new email, a reply, or a saved draft (draftUid) and returns a PREVIEW " +
         "with a one-time confirmation code. Nothing is sent yet. Show the preview to the user, and only " +
         "after they clearly approve it, call confirm_action with the code. " +
-        `Codes expire after ${config.confirmTtlMinutes} minutes.`,
+        `Codes expire after ${all.confirmTtlMinutes} minutes.`,
       inputSchema: {
+        account,
         ...composeShape,
         body: z.string().optional().describe("Plain-text body. Required unless sending a draft"),
         draftUid: z.number().int().positive().optional().describe("Send this saved draft (uid in the Drafts folder) instead"),
@@ -145,6 +150,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
     },
     async (args) => {
       try {
+        const config = forAccount(all, args.account);
         const sent = await store.sentToday();
         if (sent >= config.maxSendsPerDay) {
           return asError(`Daily send limit reached (${config.maxSendsPerDay}). Try again tomorrow (UTC).`);
@@ -189,10 +195,11 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
         });
 
         const raw = await buildMime(pending.draft);
-        const preview = previewOf(pending.draft);
+        const preview = previewOf(pending.draft, config.account);
         const code = await store.put(
           {
             kind: "send",
+            account: config.account,
             raw,
             envelope: { from: config.email, to: [...new Set(pending.recipients)] },
             preview,
@@ -223,6 +230,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
         "Nothing is deleted yet. Confirm with the user, then call confirm_action with the code. " +
         "This never deletes permanently: the message can be recovered from Trash.",
       inputSchema: {
+        account,
         folder: z.string().default("INBOX"),
         uid: z.number().int().positive(),
       },
@@ -230,6 +238,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
     },
     async (args) => {
       try {
+        const config = forAccount(all, args.account);
         const preview = await withImap(config, async (client) => {
           const trash = await specialFolder(client, "\\Trash");
           if (trash.toLowerCase() === args.folder.toLowerCase()) {
@@ -240,6 +249,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
           );
           if (!msg) throw new Error(`No message with uid ${args.uid} in ${args.folder}`);
           return {
+            account: config.account,
             folder: args.folder,
             uid: args.uid,
             date: msg.envelope?.date ?? null,
@@ -248,7 +258,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
             willMoveTo: trash,
           };
         });
-        const code = await store.put({ kind: "delete", folder: args.folder, uid: args.uid, preview }, ttlMs);
+        const code = await store.put({ kind: "delete", account: config.account, folder: args.folder, uid: args.uid, preview }, ttlMs);
         return asJson({
           status: "NOT DELETED YET. Confirm with the user first.",
           confirmationCode: code,
@@ -278,6 +288,8 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
         if (!action) {
           return asError("That code is unknown, already used, or expired. Start again with send_email or delete_message.");
         }
+        // The code decides the account, so the confirm step can't switch it.
+        const config = forAccount(all, action.account);
 
         if (action.kind === "send") {
           const slot = await store.reserveSend(config.maxSendsPerDay);
@@ -332,11 +344,11 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
   );
 
   // move_message / archive_message --------------------------------------------
-  const moveTo = async (folder: string, uid: number, destination: string) =>
+  const moveTo = async (config: YahooConfig, folder: string, uid: number, destination: string) =>
     withImap(config, async (client) => {
       const res = await inFolder(client, folder, () => client.messageMove(String(uid), destination, { uid: true }));
       if (!res) throw new Error(`Could not move uid ${uid} from ${folder}.`);
-      return { moved: true, from: folder, to: res.destination, newUid: res.uidMap?.get(uid) ?? null };
+      return { moved: true, account: config.account, from: folder, to: res.destination, newUid: res.uidMap?.get(uid) ?? null };
     });
 
   server.registerTool(
@@ -345,6 +357,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
       title: "Move a message",
       description: "Move a message to another folder. The uid changes after a move; the new uid is returned.",
       inputSchema: {
+        account,
         folder: z.string().default("INBOX").describe("Folder the message is in now"),
         uid: z.number().int().positive(),
         destination: z.string().describe("Exact folder path from list_folders"),
@@ -353,7 +366,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
     },
     async (args) => {
       try {
-        return asJson(await moveTo(args.folder, args.uid, args.destination));
+        return asJson(await moveTo(forAccount(all, args.account), args.folder, args.uid, args.destination));
       } catch (err) {
         return asError(err);
       }
@@ -365,13 +378,14 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
     {
       title: "Archive a message",
       description: "Move a message to the Archive folder.",
-      inputSchema: { folder: z.string().default("INBOX"), uid: z.number().int().positive() },
+      inputSchema: { account, folder: z.string().default("INBOX"), uid: z.number().int().positive() },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     async (args) => {
       try {
+        const config = forAccount(all, args.account);
         const archive = await withImap(config, (client) => specialFolder(client, "\\Archive"));
-        return asJson(await moveTo(args.folder, args.uid, archive));
+        return asJson(await moveTo(config, args.folder, args.uid, archive));
       } catch (err) {
         return asError(err);
       }
@@ -385,6 +399,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
       title: "Mark read/unread or flag",
       description: "Mark a message read or unread, and/or flagged or unflagged. Leave out what you don't want to change.",
       inputSchema: {
+        account,
         folder: z.string().default("INBOX"),
         uid: z.number().int().positive(),
         read: z.boolean().optional(),
@@ -397,6 +412,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
         if (args.read === undefined && args.flagged === undefined) {
           return asError("Nothing to change: give `read`, `flagged`, or both.");
         }
+        const config = forAccount(all, args.account);
         await withImap(config, (client) =>
           inFolder(client, args.folder, async () => {
             const range = String(args.uid);
@@ -407,7 +423,7 @@ export function registerActionTools(server: McpServer, config: YahooConfig, stor
             if (args.flagged === false) await client.messageFlagsRemove(range, ["\\Flagged"], opts);
           }),
         );
-        return asJson({ updated: true, folder: args.folder, uid: args.uid, read: args.read, flagged: args.flagged });
+        return asJson({ updated: true, account: config.account, folder: args.folder, uid: args.uid, read: args.read, flagged: args.flagged });
       } catch (err) {
         return asError(err);
       }
