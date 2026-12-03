@@ -70,7 +70,8 @@ export function createApp({ config, auth, store, verifier }: AppOptions): Expres
 
   app.post("/mcp", requireAuth, async (req, res) => {
     const server = buildServer(config, store);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    // Plain JSON replies instead of a stream: Lambda returns each response in one piece.
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();
       void server.close();

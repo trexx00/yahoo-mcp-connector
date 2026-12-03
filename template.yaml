@@ -1,0 +1,142 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Yahoo Mail MCP connector for Claude and Duet. A Lambda function with a public
+  HTTPS function URL (protected by Cognito sign-in in the app itself), a small
+  DynamoDB table for preview codes and the daily send count, and read access
+  to one encrypted SSM parameter holding the Yahoo app password.
+
+Parameters:
+  PublicUrl:
+    Type: String
+    Default: ""
+    Description: >
+      This function's own URL without a trailing slash, e.g.
+      https://abc123.lambda-url.us-east-2.on.aws . Leave empty on the very
+      first deploy, then redeploy with the FunctionUrl output.
+  YahooEmail:
+    Type: String
+    Description: Your Yahoo address.
+  YahooAppPasswordParam:
+    Type: String
+    Default: /yahoo-mcp/yahoo-app-password
+    AllowedPattern: "^/.*"
+    Description: Name of the SSM SecureString parameter that holds the Yahoo app password.
+  CognitoUserPoolId:
+    Type: String
+    Description: e.g. us-east-2_AbC123xyz
+  CognitoClientId:
+    Type: String
+  CognitoDomain:
+    Type: String
+    Description: e.g. https://yahoo-mcp-tj.auth.us-east-2.amazoncognito.com
+  MaxSendsPerDay:
+    Type: Number
+    Default: 20
+    MinValue: 0
+  SaveSentCopy:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  ReservedConcurrency:
+    Type: Number
+    Default: 5
+    MinValue: 0
+    Description: >
+      Most copies of the function that can run at once (a cost and abuse cap).
+      0 turns the cap off, which new AWS accounts with a low concurrency
+      quota may need.
+
+Conditions:
+  CapConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
+
+Resources:
+  # One table, two kinds of item: preview codes and per-day send counters.
+  # DynamoDB deletes items by itself once their "ttl" time has passed.
+  PendingTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      # Small fixed capacity that stays inside DynamoDB's always-free allowance.
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 2
+        WriteCapacityUnits: 2
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  McpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      # Built beforehand by `npm run build:lambda` (one bundled file), so
+      # `sam build` isn't needed; `sam deploy` uploads this folder as is.
+      CodeUri: .aws-build/
+      Handler: lambda.handler
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      MemorySize: 512
+      Timeout: 30
+      ReservedConcurrentExecutions: !If [CapConcurrency, !Ref ReservedConcurrency, !Ref AWS::NoValue]
+      LoggingConfig:
+        LogGroup: !Ref McpLogs
+      FunctionUrlConfig:
+        AuthType: NONE # sign-in is enforced by the app (Cognito tokens), not by IAM
+        InvokeMode: BUFFERED
+      Environment:
+        Variables:
+          NODE_OPTIONS: --enable-source-maps
+          PUBLIC_URL: !Ref PublicUrl
+          YAHOO_EMAIL: !Ref YahooEmail
+          YAHOO_APP_PASSWORD_PARAM: !Ref YahooAppPasswordParam
+          COGNITO_USER_POOL_ID: !Ref CognitoUserPoolId
+          COGNITO_CLIENT_ID: !Ref CognitoClientId
+          COGNITO_DOMAIN: !Ref CognitoDomain
+          PENDING_TABLE: !Ref PendingTable
+          MAX_SENDS_PER_DAY: !Ref MaxSendsPerDay
+          SAVE_SENT_COPY: !Ref SaveSentCopy
+      Policies:
+        # Read and write only this one table.
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PendingTable
+        # Read only the one parameter that holds the app password, and decrypt
+        # it only through SSM.
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${YahooAppPasswordParam}
+            - Effect: Allow
+              Action: kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+
+  # Since October 2025, a public function URL also needs lambda:InvokeFunction,
+  # limited here to calls that come through the function URL.
+  McpFunctionInvokeViaUrl:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref McpFunction
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+  McpLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+Outputs:
+  FunctionUrl:
+    Description: The connector's address. Use it (without the trailing slash) as PublicUrl, and add /mcp for Claude.
+    Value: !GetAtt McpFunctionUrl.FunctionUrl
+  PendingTableName:
+    Value: !Ref PendingTable

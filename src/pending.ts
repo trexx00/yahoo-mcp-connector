@@ -36,12 +36,17 @@ export interface PendingStore {
   sentToday(): Promise<number>;
   /**
    * Claims one of today's send slots in a single step, so two confirmations
-   * at the same moment can't both slip under the limit. Returns false when
-   * the limit is reached.
+   * at the same moment can't both slip under the limit. Returns the day the
+   * slot was taken from (pass it to releaseSend), or undefined when the limit
+   * is reached.
    */
-  reserveSend(limit: number): Promise<boolean>;
-  /** Gives a slot back when the send failed. */
-  releaseSend(): Promise<void>;
+  reserveSend(limit: number): Promise<string | undefined>;
+  /**
+   * Gives a slot back when the send failed. Takes the day reserveSend
+   * returned, so a send that fails just after midnight (UTC) returns the slot
+   * to the day it came from.
+   */
+  releaseSend(day: string): Promise<void>;
 }
 
 function today(): string {
@@ -71,16 +76,17 @@ export class MemoryPendingStore implements PendingStore {
     return this.sends.count;
   }
 
-  async reserveSend(limit: number): Promise<boolean> {
+  async reserveSend(limit: number): Promise<string | undefined> {
     // No await between the check and the increment, so this can't interleave.
     if (this.sends.day !== today()) this.sends = { day: today(), count: 0 };
-    if (this.sends.count >= limit) return false;
+    if (this.sends.count >= limit) return undefined;
     this.sends.count += 1;
-    return true;
+    return this.sends.day;
   }
 
-  async releaseSend(): Promise<void> {
-    if (this.sends.day === today() && this.sends.count > 0) this.sends.count -= 1;
+  async releaseSend(day: string): Promise<void> {
+    // Only today's count is kept, so a slot from an earlier day has nothing to return to.
+    if (this.sends.day === day && this.sends.count > 0) this.sends.count -= 1;
   }
 
   private dropExpired() {
