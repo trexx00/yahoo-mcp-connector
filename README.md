@@ -1,6 +1,6 @@
 # yahoo-mcp-connector
 
-A custom connector that lets Claude (and Duet) review and act on email in a Yahoo Mail account.
+A custom connector that lets Claude (and Duet) review and act on email in one or more Yahoo Mail accounts.
 It is an [MCP](https://modelcontextprotocol.io) server that talks to Yahoo over IMAP (reading) and, later, SMTP (sending).
 
 ## Status
@@ -11,16 +11,20 @@ It is an [MCP](https://modelcontextprotocol.io) server that talks to Yahoo over 
 | 2 | Local, read-only server tested with MCP Inspector | Done |
 | 3 | Action tools: draft, send, move, flag, delete | Done |
 | 4 | HTTPS transport and Cognito sign-in | Done |
-| **5** | **Deploy to AWS Lambda** | **This step** |
-| 6 | Add as a custom connector in Claude | Next |
-| 7 | Test on desktop and in Duet | |
+| 5 | Deploy to AWS Lambda | Done |
+| 6 | Add as a custom connector in Claude | In progress |
+| **6b** | **More than one Yahoo account** | **This step** |
+| 7 | Test on desktop and in Duet | Next |
 
 ## Tools
+
+Every tool except `list_accounts` and `confirm_action` takes an optional **`account`** (for example `personal` or `work`). Leaving it out uses the default account, the first one listed. See [More than one Yahoo account](#more-than-one-yahoo-account).
 
 **Reading** (folders are opened read-only; reading never marks a message as read)
 
 | Tool | What it does |
 |---|---|
+| `list_accounts` | Lists the account names and addresses, and which one is the default |
 | `list_folders` | Lists folders with total and unread counts |
 | `search_mail` | Searches one folder by sender, recipient, subject, text, date range, unread or flagged. Newest first, up to 50 results |
 | `read_message` | Reads one message by `uid`: headers, plain-text body, attachment names |
@@ -41,8 +45,9 @@ It is an [MCP](https://modelcontextprotocol.io) server that talks to Yahoo over 
 
 1. **Preview, then confirm.** `send_email` and `delete_message` never act. They store exactly what would happen under a random one-time code (valid 10 minutes) and return a preview. `confirm_action` takes *only* the code, so what runs is exactly what was previewed, and each code works once. The tool descriptions tell Claude to show you the preview and wait for your clear OK before confirming.
 2. **Claude's own approval prompt.** Each tool is labeled read-only, changing, or destructive (`confirm_action`). Claude apps use those labels to decide when to ask you before running a tool.
-3. **Daily send limit.** The server refuses to send more than `MAX_SENDS_PER_DAY` (default 20) emails per day, whatever the AI asks.
-4. **No permanent deletes.** Delete means "move to Trash", so anything can be recovered. The one exception: after a saved draft is sent, that draft is removed from Drafts, as Yahoo Mail itself does.
+3. **Daily send limit.** The server refuses to send more than `MAX_SENDS_PER_DAY` (default 20) emails per day, whatever the AI asks. With several accounts the limit is shared: 20 in total, not 20 each.
+4. **The code fixes the account.** A preview code remembers which account it was made for, and `confirm_action` uses that account. The preview shows the account and the From address, so you can see which mailbox will send.
+5. **No permanent deletes.** Delete means "move to Trash", so anything can be recovered. The one exception: after a saved draft is sent, that draft is removed from Drafts, as Yahoo Mail itself does.
 
 Limits for now: emails are plain text, attachments can't be added, and a draft with attachments must be sent from Yahoo Mail.
 
@@ -269,7 +274,7 @@ There's no `sam build` step: `npm run build:lambda` already produces the single 
 Answers for `--guided`:
 - Stack name: `yahoo-mcp`. AWS Region: `us-east-2`.
 - `PublicUrl`: leave **empty** this first time.
-- `YahooEmail`, `CognitoUserPoolId`, `CognitoClientId`, `CognitoDomain`: the same values as in your `.env`.
+- `YahooEmail` (or `YahooAccounts` for several accounts, see [More than one Yahoo account](#more-than-one-yahoo-account)), `CognitoUserPoolId`, `CognitoClientId`, `CognitoDomain`: the same values as in your `.env`.
 - Other parameters: press Enter for the defaults.
 - *Confirm changes before deploy*: **y**, so you see the list of changes and approve it.
 - *Allow SAM CLI IAM role creation*: **y**.
@@ -297,7 +302,7 @@ Then point the Inspector at `$URL/mcp`, clear its OAuth state, connect, sign in,
 ### Updating and removing
 
 - After code changes: run `npm run deploy`, which bundles and then runs `sam deploy` with your saved answers.
-- **To remove everything** this template created, run `sam delete --stack-name yahoo-mcp`. The SSM parameter is separate: delete it with `aws ssm delete-parameter --name /yahoo-mcp/yahoo-app-password`.
+- **To remove everything** this template created, run `sam delete --stack-name yahoo-mcp`. The SSM parameters are separate: delete each with `aws ssm delete-parameter --name /yahoo-mcp/yahoo-app-password` (and `...-work` and so on for other accounts).
 
 ### Deploy troubleshooting
 
@@ -307,6 +312,37 @@ Then point the Inspector at `$URL/mcp`, clear its OAuth state, connect, sign in,
 | `curl` gets `503 server_not_configured` | `PublicUrl` not set yet (step 5), or the SSM parameter name doesn't match. Check the logs: `sam logs --stack-name yahoo-mcp --tail` |
 | `curl` gets `403 Forbidden` (an AWS page, not JSON) | The function URL's permissions are missing. Tell Claude |
 | `403` with `Invalid Host` | `PublicUrl` doesn't exactly match the function URL |
+
+## More than one Yahoo account
+
+One connector can serve several Yahoo accounts. Each account gets a short name you choose, such as `personal` and `work`. Claude passes that name as `account`, so you can say *"search my work email for invoices"*. Without a name, the **default** account is used: the first one in the list.
+
+Each account needs **its own Yahoo app password**. Make it while signed in to that account in Yahoo: **Account Info → Account Security → Generate app password**.
+
+### On your computer (`.env`)
+
+```bash
+YAHOO_ACCOUNTS=personal=me@yahoo.com,work=me.work@yahoo.com
+YAHOO_APP_PASSWORD=...          # the default (first) account, as before
+YAHOO_APP_PASSWORD_WORK=...     # every other account: YAHOO_APP_PASSWORD_<NAME IN CAPITALS>
+```
+
+With `YAHOO_ACCOUNTS` set, `YAHOO_EMAIL` is ignored. Names are lowercase letters, digits or `-`, starting with a letter. A name like `side-gig` uses `YAHOO_APP_PASSWORD_SIDE_GIG`.
+
+### On AWS
+
+The default account keeps using `/yahoo-mcp/yahoo-app-password`. Every other account's password goes in that name **plus `-<name>`**, so `work` uses `/yahoo-mcp/yahoo-app-password-work`. Put the account whose password is already in Parameter Store **first** in the list.
+
+1. **Store the new password**, with the same three commands as in [step 3](#3-store-the-yahoo-app-password-in-parameter-store), one at a time. Only the name in the middle one changes:
+   ```bash
+   printf "Yahoo app password: "; read -rs YP; echo
+   aws ssm put-parameter --region us-east-2 --name /yahoo-mcp/yahoo-app-password-work --type SecureString --value "$YP"
+   unset YP
+   ```
+2. **Deploy with the account list:** `npm run build:lambda`, then `sam deploy --guided`. Accept the saved answers, except set **`YahooAccounts`** to e.g. `personal=me@yahoo.com,work=me.work@yahoo.com` (no spaces needed). Leave `YahooEmail` as it is; it's ignored once `YahooAccounts` is set. The template already lets the function read any parameter whose name starts with `/yahoo-mcp/yahoo-app-password-`, besides the original one, and nothing else.
+3. **Check:** in the Inspector or Claude, run `list_accounts`, then `list_folders` with `account` set to the new name. If a password is missing or misnamed, every request answers `503 server_not_configured`, and `sam logs --stack-name yahoo-mcp --tail` names the parameter it couldn't read.
+
+Claude picks up the new `account` option by itself the next time it lists the tools, usually in a new chat. If it doesn't, disconnect and reconnect the connector in **Settings → Connectors**.
 
 ## Troubleshooting
 

@@ -16,6 +16,8 @@ import { randomBytes } from "node:crypto";
 export type PendingAction =
   | {
       kind: "send";
+      /** Which account sends it. Missing only on codes made before accounts existed. */
+      account?: string;
       raw: Buffer; // the complete email, exactly as it will be sent
       envelope: { from: string; to: string[] };
       preview: Record<string, unknown>;
@@ -24,6 +26,7 @@ export type PendingAction =
     }
   | {
       kind: "delete";
+      account?: string;
       folder: string;
       uid: number;
       preview: Record<string, unknown>;
