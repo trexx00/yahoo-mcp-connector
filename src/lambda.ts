@@ -29,7 +29,9 @@ async function setup(): Promise<Handler> {
     await Promise.all(
       accountList().map(async ({ name }, i) => {
         const envVar = passwordVar(name);
-        if (process.env[envVar]) return;
+        // A password already in the environment wins, including the plain
+        // YAHOO_APP_PASSWORD for the default account (as before accounts existed).
+        if (process.env[envVar] || (i === 0 && process.env.YAHOO_APP_PASSWORD)) return;
         const paramName = i === 0 ? paramBase : `${paramBase}-${name}`;
         const res = await ssm
           .send(new GetParameterCommand({ Name: paramName, WithDecryption: true }))

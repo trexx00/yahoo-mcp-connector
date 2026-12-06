@@ -74,6 +74,7 @@ export function registerReadOnlyTools(server: McpServer, all: ServerConfig) {
         );
         return asJson(
           folders.map((f) => ({
+            account: config.account,
             path: f.path,
             specialUse: f.specialUse ?? null,
             messages: f.status?.messages ?? null,
